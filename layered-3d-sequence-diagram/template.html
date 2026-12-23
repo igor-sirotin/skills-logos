@@ -1,0 +1,500 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Order sequence in 3D</title>
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<style>
+:root{color-scheme:light dark;
+--bg:light-dark(#fff,#1b1b1f);--ink:light-dark(#333,#d8d8d8);--life:light-dark(#999,#8a8a8a);
+--box:light-dark(#ececff,#2c2b3d);--side:light-dark(#d6d6f5,#232231);--edge:light-dark(#9370db,#a58be0);
+--note:light-dark(#fff5ad,#fff5ad);--noteside:light-dark(#e8dd8c,#d8cd80);--noteedge:#aaaa33;--noteink:#333;
+--now:light-dark(#6a35d0,#c3abff);--fill:light-dark(#ececff,#2c2b3d)}
+:root[data-theme=light]{color-scheme:light}:root[data-theme=dark]{color-scheme:dark}
+*{box-sizing:border-box;min-width:0}
+html,body{height:100%}
+body{margin:0;background:var(--bg);color:var(--ink);font:16px/1.4 "Trebuchet MS",Verdana,Arial,sans-serif;position:relative;overflow:hidden}
+header{position:absolute;inset:0 0 auto;z-index:1;pointer-events:none;padding:10px 20px;display:flex;flex-wrap:wrap;gap:6px 20px;align-items:center;justify-content:space-between}
+h1{margin:0 0 0 -10px;padding:4px 10px;border-radius:3px;font-size:20px;font-weight:400}
+h1,header button,#bar{background:color-mix(in srgb,var(--bg) 35%,transparent);-webkit-backdrop-filter:blur(8px);backdrop-filter:blur(8px)}
+header button{pointer-events:auto}
+button,select{font:15px/1 "Trebuchet MS",Verdana,Arial,sans-serif;color:var(--ink);background:var(--bg);border:1px solid var(--edge);border-radius:3px;min-height:44px;padding:0 14px;cursor:pointer}
+#bar button,#bar select{background:color-mix(in srgb,var(--bg) 60%,transparent)}
+header button:hover,header [aria-pressed=true],#bar button:hover,#bar #play{background:color-mix(in srgb,var(--fill) 80%,transparent)}
+option{background:var(--bg)}
+[aria-pressed=true]{box-shadow:inset 0 -3px var(--edge)}
+:focus-visible{outline:2px solid var(--now);outline-offset:2px}
+.set{display:flex;gap:6px}
+#stage{position:absolute;inset:0;overflow:hidden;touch-action:none}
+#stage canvas{display:block;position:absolute;inset:0;cursor:grab}
+#stage canvas:active{cursor:grabbing}
+#bar{position:absolute;inset:auto 0 0;z-index:1;display:grid;grid-template-columns:auto minmax(0,1fr) auto;gap:12px;align-items:center;padding:8px 20px 12px}
+#play{min-width:76px}
+input[type=range]{width:100%;height:44px;accent-color:var(--edge);cursor:pointer}
+#steps{position:absolute;width:1px;height:1px;overflow:hidden;clip-path:inset(50%)}
+@media(max-width:480px){header,#bar{padding-inline:16px}#bar{grid-template-columns:1fr auto}#bar input{grid-column:1/-1;grid-row:1;height:32px}}
+</style>
+</head>
+<body>
+<header id="head">
+<h1>Order sequence in 3D</h1>
+<div class="set" role="group" aria-label="View">
+<button id="v-deep" data-view="deep">3D</button>
+<button id="v-flat" data-view="flat">Flat</button>
+<button id="v-all" data-view="all">Whole sequence</button>
+</div>
+</header>
+<div id="stage"><ol id="steps" aria-label="All steps"></ol></div>
+<div id="bar">
+<div class="set"><button id="prev" aria-label="Previous step">‹</button><button id="play">Play</button><button id="next" aria-label="Next step">›</button></div>
+<input type="range" id="seek" min="0" value="0" aria-label="Step">
+<select id="speed" aria-label="Speed"><option value="0.5">0.5×</option><option value="1" selected>1×</option><option value="2">2×</option></select>
+</div>
+
+<script type="application/json" id="config">
+{"layers": ["Clients", "Services", "Storage"],
+ "place": {"W": ["Clients", 0], "O": ["Services", 0], "P": ["Services", 1], "DB": ["Storage", 0], "Q": ["Storage", 1], "C": ["Storage", 2]}}
+</script>
+<script type="text/plain" id="source">
+sequenceDiagram
+    participant W as Web app
+    participant O as Orders
+    participant DB as Orders DB
+    participant P as Payments
+    participant Q as Queue
+    participant C as Cache
+
+    Note over W,Q: user places an order
+    W->>O: POST /orders
+    O->>O: validate
+    O->>DB: insert
+    DB-->>O: order ID
+    alt card payment
+    O->>P: charge()
+    Note over P: Talks to<br/>the bank
+    P->>Q: payment_done
+    P-->>O: paid
+    end
+    O-->>W: 201 Created
+</script>
+<script src="https://cdn.jsdelivr.net/npm/three@0.147.0/build/three.min.js"></script>
+<script>
+{
+const $ = id => document.getElementById(id);
+const {layers: LAYERS, place, hues = [208, 147, 256, 9, 180, 325, 28, 230]} = JSON.parse($('config').textContent);
+// Units are Mermaid pixels: x across, y down the sequence (negative), z into the layers.
+const DEPTH = 460, COLUMN = 530, SPREAD = 275, BOX = {w: 160, h: 56, d: 26}, LOOP = 26;
+const FONT = '"Trebuchet MS",Verdana,Arial,sans-serif', TILT = [30, 16];
+LAYERS.forEach((_, i) => {
+  const h = hues[i % hues.length], v = {box: `hsl(${h} 80% 92%),hsl(${h} 42% 20%)`, side: `hsl(${h} 70% 84%),hsl(${h} 42% 15%)`, edge: `hsl(${h} 58% 34%),hsl(${h} 70% 70%)`, sheet: `hsl(${h} 75% 80%),hsl(${h} 50% 42%)`};
+  for (const k in v) document.documentElement.style.setProperty(`--${k}-${i}`, `light-dark(${v[k]})`);
+});
+
+function parse(text) {
+  const actors = {}, steps = [], known = id => (actors[id] ??= {name: id}, id), plain = t => t.trim().replace(/<br\s*\/?>/g, '\n');
+  for (const raw of text.split('\n')) {
+    const line = raw.trim();
+    let m;
+    if (!line || /^(%%|sequenceDiagram|autonumber|(de)?activate |end$|box\b|title\b)/.test(line)) continue;
+    if (m = line.match(/^(?:create )?(?:participant|actor) (\S+?)(?: as (.+))?$/)) actors[m[1]] = {name: plain(m[2] || m[1])};
+    else if (m = line.match(/^note (?:over|left of|right of) ([^,:\s]+)(?:\s*,\s*([^:\s]+))?\s*:(.+)$/i)) steps.push({type: 'note', from: known(m[1]), to: known(m[2] || m[1]), text: plain(m[3])});
+    else if (m = line.match(/^(loop|alt|else|opt|par|and|critical|option|break|rect)\b(.*)$/)) { if (m[1] !== 'rect') steps.push({type: 'note', all: true, text: `${m[1]} ${m[2].trim()}`.trim()}); }
+    else if (m = line.match(/^([^\s:]+?)\s*(--?)(>>|>|x|\))[+-]?\s*([^\s:]+)\s*:(.*)$/)) steps.push({type: 'msg', from: known(m[1]), to: known(m[4]), reply: m[2] === '--', text: plain(m[5])});
+    else console.warn('Skipped Mermaid line:', line);
+  }
+  const ids = Object.keys(actors);
+  for (const s of steps) if (s.all) { s.from = ids[0]; s.to = ids[ids.length - 1]; }
+  return {actors, steps};
+}
+const {actors, steps} = parse($('source').textContent), PLACE = {};
+// id: [layer, x in 3D, x when flat]
+Object.keys(actors).forEach((id, i) => {
+  const [layer, column] = place[id] || [], l = LAYERS.indexOf(layer);
+  if (l < 0) throw new Error(`Participant ${id} needs a layer in the config`);
+  PLACE[id] = [l, column * COLUMN, i * SPREAD];
+  if (!steps.some(s => s.type === 'msg' && (s.from === id || s.to === id))) actors[id].hint = '(no calls here)';
+});
+const XS = Object.values(PLACE).map(p => p[1]), LEFT = Math.min(0, ...XS) - 110, RIGHT = [Math.max(...XS) + 110, (XS.length - 1) * SPREAD + 110], LASTZ = LAYERS.length - 1;
+let y = -BOX.h / 2 - 12;
+steps.forEach((s, i) => {
+  s.i = i;
+  if (s.type === 'note') { s.h = s.text.includes('\n') ? 56 : 36; y -= (s.from !== s.to && i ? 26 : 12) + s.h / 2; s.y = y; y -= s.h / 2 + (s.from !== s.to ? 14 : 34); }
+  else { y -= 64; s.y = y; if (s.from === s.to) y -= LOOP; }
+});
+const LAST = steps.length - 1, FOOT = y - 40 - BOX.h / 2, TOP = BOX.h / 2 + 62, BOTTOM = FOOT - BOX.h / 2 - 20;
+
+for (const s of steps) {
+  const li = document.createElement('li');
+  li.textContent = s.type === 'msg' ? `${actors[s.from].name} to ${actors[s.to].name}${s.reply ? ' (reply)' : ''}: ${s.text}` : `Note: ${s.text.replace('\n', ' ')}`;
+  $('steps').append(li);
+}
+$('seek').max = LAST;
+
+/* ---------- state ---------- */
+const calm = matchMedia('(prefers-reduced-motion: reduce)');
+let cur = 0, view = 'deep', playing = false, due = 0, hover = null, dirty = true, onStep = () => {}, onView = () => {};
+function go(i) {
+  cur = Math.max(0, Math.min(LAST, i));
+  $('seek').value = cur;
+  $('seek').setAttribute('aria-valuetext', $('steps').children[cur].textContent);
+  onStep();
+}
+const wait = () => 1500 / $('speed').value;
+function stop() { playing = false; $('play').textContent = 'Play'; }
+$('play').onclick = () => {
+  if (playing) return stop();
+  if (cur === LAST) go(0);
+  playing = true; due = performance.now() + wait(); $('play').textContent = 'Pause';
+};
+$('prev').onclick = () => { stop(); go(cur - 1); };
+$('next').onclick = () => { stop(); go(cur + 1); };
+$('seek').oninput = e => { stop(); go(+e.target.value); };
+addEventListener('keydown', e => {
+  if (e.target.matches('input,select') || e.metaKey || e.ctrlKey || e.altKey) return;
+  if (e.key === 'ArrowRight' || e.key === 'ArrowDown') { e.preventDefault(); $('next').click(); }
+  else if (e.key === 'ArrowLeft' || e.key === 'ArrowUp') { e.preventDefault(); $('prev').click(); }
+  else if (e.key === ' ' && !e.target.matches('button')) { e.preventDefault(); $('play').click(); }
+});
+function setView(v) {
+  view = v;
+  for (const b of document.querySelectorAll('[data-view]')) b.setAttribute('aria-pressed', b.dataset.view === v);
+  onView();
+}
+for (const b of document.querySelectorAll('[data-view]')) b.onclick = () => setView(b.dataset.view);
+
+/* ---------- scene ---------- */
+function scene3d() {
+  const T = THREE, stage = $('stage'), V = (x, y, z) => new T.Vector3(x, y, z);
+  const renderer = new T.WebGLRenderer({antialias: true, alpha: true});
+  renderer.setPixelRatio(Math.min(devicePixelRatio, 2));
+  stage.append(renderer.domElement);
+  const scene = new T.Scene(), cam = new T.PerspectiveCamera(10, 1, 500, 100000), K = Math.tan(Math.PI / 36), root = new T.Group();
+  scene.add(root);
+  const target = V(0, 0, 0);
+
+  /* colours */
+  const probe = document.createElement('i');
+  probe.hidden = true; document.body.append(probe);
+  const css = v => { probe.style.color = `var(--${v})`; return getComputedStyle(probe).color; };
+  const painted = [], texts = [];
+  const mat = (v, o = {}, M = T.MeshBasicMaterial) => { const m = new M(o); painted.push([m, v]); return m; };
+
+  /* text as textures, so it scales and overlaps like the shapes do */
+  // Texture is already premultiplied, so blend it as is.
+  const INKED = {blending: T.CustomBlending, blendSrc: T.OneFactor, blendDst: T.OneMinusSrcAlphaFactor};
+  const SHARP = 3, meter = document.createElement('canvas').getContext('2d');
+  function text(str, {ink = 'ink', size = 16, halo = false, bold = false} = {}) {
+    const lines = str.split('\n'), font = () => `${t.bold ? 'bold ' : ''}${size}px ${FONT}`;
+    const c = document.createElement('canvas'), g = c.getContext('2d'), t = {ink, bold};
+    meter.font = `bold ${size}px ${FONT}`;
+    t.w = Math.ceil(Math.max(...lines.map(l => meter.measureText(l).width))) + 12; t.h = lines.length * size * 1.25 + 6;
+    c.width = t.w * SHARP; c.height = t.h * SHARP;
+    t.tex = new T.CanvasTexture(c); t.tex.premultiplyAlpha = true; t.tex.anisotropy = renderer.capabilities.getMaxAnisotropy();
+    t.draw = () => {
+      g.setTransform(SHARP, 0, 0, SHARP, 0, 0); g.clearRect(0, 0, t.w, t.h);
+      g.font = font(); g.textAlign = 'center'; g.textBaseline = 'middle'; g.lineJoin = 'round';
+      lines.forEach((l, i) => {
+        const ty = 3 + size * 1.25 * (i + .5);
+        if (halo) { g.strokeStyle = css('bg'); g.lineWidth = 5; g.strokeText(l, t.w / 2, ty); }
+        g.fillStyle = css(t.ink); g.fillText(l, t.w / 2, ty);
+      });
+      t.tex.needsUpdate = true;
+    };
+    texts.push(t); return t;
+  }
+  const face = (t, z) => { const m = new T.Mesh(new T.PlaneGeometry(t.w, t.h), new T.MeshBasicMaterial({map: t.tex, transparent: true, polygonOffset: true, polygonOffsetFactor: -4, polygonOffsetUnits: -40, ...INKED})); m.position.z = z; m.renderOrder = 3; return m; };
+  function block(w, h, d, fill, side, edge, t) {
+    const g = new T.Group(), geo = new T.BoxGeometry(1, h, d), s = mat(side), f = mat(fill), body = new T.Group();
+    body.add(new T.Mesh(geo, [s, s, s, s, f, f]), new T.LineSegments(new T.EdgesGeometry(geo), mat(edge, {}, T.LineBasicMaterial)));
+    body.scale.x = w;
+    const front = face(t, d / 2 + .6), back = face(t, -d / 2 - .6);
+    back.rotation.y = Math.PI; g.add(body, front, back);
+    return Object.assign(g, {body, faces: [front, back], fills: [s, f]});
+  }
+
+  /* sheets */
+  const SHEET = .16;
+  const sheets = LAYERS.map((n, i) => {
+    const hue = i;
+    const geo = new T.PlaneGeometry(1, 1).translate(.5, -.5, 0);
+    const m = new T.Mesh(geo, mat('sheet-' + hue, {transparent: true, opacity: SHEET, side: T.DoubleSide, depthWrite: false}));
+    m.add(new T.LineSegments(new T.EdgesGeometry(geo), mat('edge-' + hue, {transparent: true, opacity: .8}, T.LineBasicMaterial)));
+    m.position.x = LEFT; m.renderOrder = -1 - i; root.add(m);
+    const t = text(n, {ink: 'edge-' + hue, size: 24, bold: true, halo: true}), p = new T.Sprite(new T.SpriteMaterial({map: t.tex, transparent: true, ...INKED}));
+    p.scale.set(t.w, t.h, 1); p.center.set(0, .5); p.renderOrder = 5; root.add(p);
+    return {m, p};
+  });
+
+  /* participants, drawn at the top and the bottom like Mermaid does */
+  const cyl = new T.CylinderGeometry(1, 1, 1, 8).translate(0, .5, 0), cone = new T.ConeGeometry(6, 28, 14).translate(0, -14, 0);
+  for (const id in PLACE) {
+    const a = actors[id], hue = PLACE[id][0], t = text(a.name + (a.hint ? '\n' + a.hint : '')), w = Math.max(BOX.w, t.w + 10);
+    a.pos = V(0, 0, 0);
+    a.head = block(w, BOX.h, BOX.d, 'box-' + hue, 'side-' + hue, 'edge-' + hue, t);
+    a.foot = block(w, BOX.h, BOX.d, 'box-' + hue, 'side-' + hue, 'edge-' + hue, t);
+    a.line = new T.Mesh(cyl, mat('life')); a.line.scale.set(.9, 1, .9);
+    root.add(a.head, a.foot, a.line);
+  }
+
+  /* messages and notes */
+  const picks = [], M = new T.Matrix4(), UP = V(0, 1, 0);
+  for (const s of steps) {
+    s.a = V(0, 0, 0); s.b = V(0, 0, 0); s.mid = V(0, 0, 0);
+    if (s.type === 'note') {
+      s.cross = PLACE[s.from][0] !== PLACE[s.to][0];
+      s.t = text(s.text, {ink: 'noteink'});
+      const g = s.obj = block(s.t.w + 20, s.h, 14, 'note', 'noteside', 'noteedge', s.t);
+      root.add(g); g.body.children[0].userData.s = s; picks.push(g.body.children[0]);
+      continue;
+    }
+    const g = s.obj = new T.Group();
+    s.mat = new T.MeshBasicMaterial();
+    s.dashes = s.reply ? 40 : 1;
+    s.shaft = new T.InstancedMesh(cyl, s.mat, s.dashes); s.shaft.frustumCulled = false;
+    s.tip = new T.Mesh(cone, s.mat);
+    s.pick = new T.Mesh(cyl, new T.MeshBasicMaterial({visible: false})); s.pick.userData.s = s; picks.push(s.pick);
+    s.line = new T.Group(); s.line.add(s.shaft, s.tip, s.pick);
+    s.t = text(s.text, {halo: true});
+    s.label = new T.Sprite(new T.SpriteMaterial({map: s.t.tex, transparent: true, ...INKED, depthWrite: false}));
+    s.label.center.set(.5, 0); s.label.scale.set(s.t.w, s.t.h, 1); s.label.renderOrder = 4;
+    s.label.userData.s = s; picks.push(s.label);
+    g.add(s.line, s.label); root.add(g);
+  }
+  const packet = new T.Mesh(new T.SphereGeometry(7, 18, 12), mat('now')); root.add(packet);
+
+  /* k = 1 is the layered diagram, k = 0 the flat one */
+  const mix = (deep, flat, k) => flat + (deep - flat) * k, zOf = (l, k) => -l * DEPTH * (.02 + .98 * k);
+  const spot = (id, k) => { const [l, a, b] = PLACE[id]; return [mix(a, b, k), zOf(l, k)]; };
+  let laid = -1;
+  function layout(k) {
+    if (k === laid) return;
+    laid = k;
+    const thin = Math.max(.05, k);
+    sheets.forEach(({m, p}, i) => {
+      const w = mix(...RIGHT, k) - LEFT;
+      m.scale.x = w; m.position.z = zOf(i, k) - (BOX.d / 2 + 2) * thin; p.position.set(LEFT + 8, 0, zOf(i, k));
+    });
+    for (const id in PLACE) {
+      const a = actors[id], [x, z] = spot(id, k);
+      a.pos.set(x, 0, z); a.head.position.set(x, 0, z); a.foot.position.set(x, FOOT, z); a.line.position.set(x, FOOT, z);
+      a.head.scale.z = a.foot.scale.z = thin; a.line.scale.z = .9 * thin;
+    }
+    for (const s of steps) {
+      s.a.copy(actors[s.from].pos).setY(s.y); s.b.copy(actors[s.to].pos).setY(s.y); s.mid.lerpVectors(s.a, s.b, .5);
+      const d = s.b.clone().sub(s.a), len = d.length();
+      if (s.type === 'note') {
+        const g = s.obj, own = s.t.w + 20, wide = Math.max(len ? len + 60 : 0, own), w = s.cross ? mix(own, wide, k) : wide;
+        // A note over participants on different layers stays on the first one's layer in 3D and spans them all when flat.
+        g.position.set(s.cross ? mix(s.a.x - BOX.w / 2 + own / 2, s.mid.x, k) : s.mid.x, s.y, s.a.z + 8 * thin);
+        g.body.scale.x = w; g.scale.z = thin;
+        if (s.from !== s.to && !s.cross) for (const m of g.fills) { m.transparent = true; m.opacity = mix(.7, 1, k); m.depthWrite = k < .5; }
+        continue;
+      }
+      if (s.from === s.to) {
+        const n = s.reply ? 6 : 1, legs = [[0, 0, -90, 60], [60, 0, 180, LOOP], [60, -LOOP, 90, 50]];
+        if (s.shaft.count < n * 3) { s.line.remove(s.shaft); s.shaft.dispose(); s.shaft = new T.InstancedMesh(cyl, s.mat, n * 3); s.shaft.frustumCulled = false; s.line.add(s.shaft); }
+        s.shaft.count = n * 3;
+        legs.forEach(([x, yy, a, l], j) => { for (let i = 0; i < n; i++) {
+          const q = new T.Quaternion().setFromAxisAngle(V(0, 0, 1), a * Math.PI / 180), at = V(0, i * l / n, 0).applyQuaternion(q).add(V(x, yy, 0));
+          s.shaft.setMatrixAt(j * n + i, M.compose(at, q, V(1.1, l / n * (s.reply ? .55 : 1), 1.1)));
+        } });
+        s.shaft.instanceMatrix.needsUpdate = true;
+        s.tip.position.set(2, -LOOP, 0); s.tip.rotation.z = Math.PI / 2; s.pick.position.set(30, -LOOP, 0); s.pick.scale.set(30, LOOP, 14);
+        s.line.position.copy(s.a); s.label.position.set(s.a.x + 34, s.y + 4, s.a.z);
+        continue;
+      }
+      d.normalize(); s.a.addScaledVector(d, 2); s.b.addScaledVector(d, -2);
+      const n = s.reply ? Math.min(s.dashes * 4, Math.round((len - 26) / 9)) : 1, seg = (len - 26) / n;
+      if (n > s.shaft.instanceMatrix.count) {
+        s.line.remove(s.shaft); s.shaft.dispose();
+        s.shaft = new T.InstancedMesh(cyl, s.mat, n); s.shaft.frustumCulled = false; s.line.add(s.shaft);
+      }
+      s.shaft.count = n;
+      for (let i = 0; i < n; i++) { M.makeScale(1.1, s.reply ? seg * .5 : seg, 1.1); M.setPosition(0, i * seg, 0); s.shaft.setMatrixAt(i, M); }
+      s.shaft.instanceMatrix.needsUpdate = true;
+      s.tip.position.y = len - 4; s.pick.scale.set(14, len, 14);
+      s.line.position.copy(s.a); s.line.quaternion.setFromUnitVectors(UP, d);
+      s.label.position.copy(s.mid); s.label.position.y += 4;
+    }
+  }
+
+  function paint() {
+    for (const [m, v] of painted) m.color.set(css(v));
+    for (const t of texts) t.draw();
+    tint(); dirty = true;
+  }
+  function tint() {
+    const ink = css('ink'), now = css('now');
+    for (const s of steps) {
+      const on = s === steps[cur] || s === hover, msg = s.type === 'msg';
+      if (msg) s.mat.color.set(on ? now : ink);
+      if (s.t.bold !== on) { s.t.bold = on; if (msg) s.t.ink = on ? 'now' : 'ink'; s.t.draw(); }
+    }
+    dirty = true;
+  }
+
+  /* camera */
+  let W = 1, H = 1, tween = null, goal = null, fly = 1, depth = 1, wide = 0;
+  const POSE = {deep: TILT, flat: [0, 0], all: TILT}, flatness = v => v === 'flat' ? 0 : 1;
+  const half = () => cam.position.distanceTo(target) * K, settle = () => { if (tween) depth = flatness(view); tween = goal = null; };
+  const [YAW, PITCH] = TILT.map(a => a * Math.PI / 180), RISE = ((RIGHT[0] - LEFT) * Math.sin(YAW) + LASTZ * DEPTH * Math.cos(YAW)) * Math.sin(PITCH) * .43;
+  // Room above the target for the participants: the far ones sit higher on the screen.
+  const head = h => Math.max(h * .35, h - 40 - RISE * depth);
+  const slide = (yy, h) => { const hi = 45 - head(h), lo = BOTTOM + h - RISE * .9 * depth; return hi < lo ? (hi + lo) / 2 : Math.max(lo, Math.min(hi, yy)); };
+  function pose() {
+    const k = flatness(view), [yaw, pitch] = POSE[view].map(a => a * Math.PI / 180), xc = (LEFT + mix(...RIGHT, k)) / 2;
+    const dir = V(Math.sin(yaw) * Math.cos(pitch), Math.sin(pitch), Math.cos(yaw) * Math.cos(pitch));
+    const span = mix(...RIGHT, k) - LEFT, back = -zOf(LASTZ, k);
+    // Centre the layers as they appear on screen: perspective makes the near side larger.
+    let zf = zOf(LASTZ / 2, k), xf = xc;
+    wide = span * Math.cos(yaw) + back * Math.sin(yaw);
+    for (let i = 0; i < 6; i++) {
+      const far = wide / 2 * H / W / K;
+      let lo = Infinity, hi = -Infinity;
+      for (const x of [LEFT, LEFT + span]) for (const z of [0, -back]) {
+        const u = (x - xf) * Math.cos(yaw) - (z - zf) * Math.sin(yaw), w = (x - xf) * Math.sin(yaw) + (z - zf) * Math.cos(yaw), q = u * far / (far - w * Math.cos(pitch));
+        lo = Math.min(lo, q); hi = Math.max(hi, q);
+      }
+      const off = (lo + hi) / 2;
+      xf += off * Math.cos(yaw); zf -= off * Math.sin(yaw); wide = (hi - lo) * 1.05;
+    }
+    let h = wide * H / W / 2;
+    const tall = (TOP - BOTTOM) * Math.cos(pitch) + (span * Math.sin(yaw) + back * Math.cos(yaw)) * Math.sin(pitch);
+    if (view === 'all') h = Math.max(h, tall / 2 * 1.1);
+    const at = V(xf, (TOP + BOTTOM) / 2, zf), was = depth;
+    if (view !== 'all') { depth = k; aim(at, h, k); depth = was; }
+    return {at, up: V(0, 1, 0), cam: at.clone().addScaledVector(dir, h / K)};
+  }
+  function aim(at, h, k) {
+    const s = steps[cur], [x1, z1] = spot(s.from, k), [x2, z2] = spot(s.cross && k > .5 ? s.from : s.to, k), x = (x1 + x2) / 2, z = (z1 + z2) / 2;
+    const [yaw, pitch] = POSE[view].map(a => a * Math.PI / 180);
+    if (h * W / H < wide / 2 - 5) { at.x = x; at.z = z; }
+    // How far this step appears above the middle, from the default angle.
+    const lift = -((x - at.x) * Math.sin(yaw) + (z - at.z) * Math.cos(yaw)) * Math.tan(pitch);
+    at.y = slide(s.y + lift, h);
+  }
+  onView = () => {
+    goal = null; const to = pose();
+    if (calm.matches || W < 2) { cam.position.copy(to.cam); cam.up.copy(to.up); target.copy(to.at); depth = flatness(view); tween = null; }
+    else tween = {t0: performance.now(), o: cam.position.clone().sub(target), u: cam.up.clone(), g: target.clone(), z: depth, to};
+    dirty = true;
+  };
+  onStep = () => {
+    tint(); fly = 0;
+    if (tween) { onView(); return; }
+    if (view === 'all') return;
+    goal = target.clone(); aim(goal, half(), depth); dirty = true;
+  };
+  const shift = d => { cam.position.add(d); target.add(d); dirty = true; };
+
+  /* controls: no limits on rotation, in any direction */
+  const el = renderer.domElement, turn = new T.Quaternion(), axis = V(0, 0, 0), side = V(0, 0, 0), over = V(0, 0, 0);
+  const spin = (ax, a) => { turn.setFromAxisAngle(ax, a); cam.position.sub(target).applyQuaternion(turn).add(target); cam.up.applyQuaternion(turn).normalize(); cam.lookAt(target); cam.updateMatrixWorld(); dirty = true; };
+  const basis = () => { cam.lookAt(target); cam.updateMatrixWorld(); side.setFromMatrixColumn(cam.matrixWorld, 0); over.setFromMatrixColumn(cam.matrixWorld, 1); };
+  function rotate(dx, dy) { basis(); spin(axis.copy(UP), -dx * .006 * (over.y < 0 ? -1 : 1)); basis(); spin(side.clone(), -dy * .006); }
+  function roll(dx) { spin(axis.copy(cam.position).sub(target).normalize(), dx * .006); }
+  function pan(dx, dy) { basis(); const u = 2 * half() / H; shift(side.clone().multiplyScalar(-dx * u).addScaledVector(over, dy * u)); }
+  function zoom(f) { const o = cam.position.clone().sub(target), l = o.length(); o.setLength(Math.max(300, Math.min(250000, l * f))); cam.position.copy(target).add(o); dirty = true; }
+  const fingers = new Map();
+  el.addEventListener('contextmenu', e => e.preventDefault());
+  el.addEventListener('pointerdown', e => { settle(); el.setPointerCapture(e.pointerId); fingers.set(e.pointerId, [e.clientX, e.clientY]); });
+  el.addEventListener('pointermove', e => {
+    const was = fingers.get(e.pointerId); if (!was) return;
+    const now = [e.clientX, e.clientY], dx = now[0] - was[0], dy = now[1] - was[1];
+    if (fingers.size === 1) {
+      if (e.shiftKey || (e.buttons & 6)) pan(dx, dy); else if (e.altKey) roll(dx); else rotate(dx, dy);
+    } else {
+      const other = [...fingers].find(([id]) => id !== e.pointerId)[1], gap = q => Math.hypot(q[0] - other[0], q[1] - other[1]) || 1;
+      pan(dx / 2, dy / 2); zoom(gap(was) / gap(now));
+    }
+    fingers.set(e.pointerId, now);
+  });
+  for (const n of ['pointerup', 'pointercancel']) el.addEventListener(n, e => fingers.delete(e.pointerId));
+  // Plain wheel scrolls through time; pinch or Ctrl + wheel zooms.
+  stage.addEventListener('wheel', e => {
+    e.preventDefault(); settle();
+    const px = e.deltaY * (e.deltaMode ? 30 : 1);
+    if (e.ctrlKey || e.metaKey) return zoom(Math.exp(Math.max(-60, Math.min(60, px)) * .008));
+    const h = half(); shift(V(0, slide(target.y - px * 2 * h / H, h) - target.y, 0));
+  }, {passive: false});
+
+  /* pointer */
+  const ray = new T.Raycaster(), pt = new T.Vector2();
+  let down = null;
+  const hit = e => {
+    const r = renderer.domElement.getBoundingClientRect();
+    pt.set((e.clientX - r.left) / r.width * 2 - 1, 1 - (e.clientY - r.top) / r.height * 2);
+    ray.setFromCamera(pt, cam);
+    return ray.intersectObjects(picks.filter(p => p.userData.s.obj.visible), false)[0]?.object.userData.s || null;
+  };
+  el.addEventListener('pointermove', e => { if (e.buttons) return; const h = hit(e); if (h !== hover) { hover = h; tint(); } });
+  el.addEventListener('pointerleave', () => { if (hover) { hover = null; tint(); } });
+  el.addEventListener('pointerdown', e => { down = [e.clientX, e.clientY]; });
+  el.addEventListener('pointerup', e => {
+    if (!down || Math.hypot(e.clientX - down[0], e.clientY - down[1]) > 5) return;
+    const h = hit(e); if (h) { stop(); go(h.i); }
+  });
+
+  const ease = t => t < .5 ? 4 * t * t * t : 1 - Math.pow(2 - 2 * t, 3) / 2, p = V(0, 0, 0);
+  let last = performance.now();
+  function frame(now) {
+    requestAnimationFrame(frame);
+    const dt = Math.min(.1, (now - last) / 1000); last = now;
+    if (playing && now > due) { if (cur === LAST) stop(); else { go(cur + 1); due = now + wait(); } }
+    if (tween) {
+      const t = Math.min(1, (now - tween.t0) / 1000), k = ease(t), o = tween.to.cam.clone().sub(tween.to.at), l0 = tween.o.length(), l1 = o.length();
+      const from = tween.o.clone().normalize(), part = new T.Quaternion().slerp(turn.setFromUnitVectors(from, o.clone().normalize()), k);
+      target.lerpVectors(tween.g, tween.to.at, k);
+      cam.position.copy(from.applyQuaternion(part).multiplyScalar(l0 + (l1 - l0) * k)).add(target);
+      cam.up.lerpVectors(tween.u, tween.to.up, k); if (cam.up.length() < .05) cam.up.set(.1, .1, 0); cam.up.normalize();
+      depth = tween.z + (flatness(view) - tween.z) * k;
+      if (t === 1) tween = null;
+      dirty = true;
+    } else if (goal) {
+      const d = goal.clone().sub(target), done = calm.matches || d.length() < .5;
+      shift(done ? d : d.multiplyScalar(1 - Math.exp(-dt * 7))); if (done) goal = null;
+    }
+    if (fly < 1) { fly = calm.matches ? 1 : Math.min(1, fly + dt * 1.6); dirty = true; }
+    if (dirty) { dirty = false; draw(); }
+  }
+  function draw() {
+    layout(depth);
+    const d = cam.position.distanceTo(target);
+    cam.near = Math.max(20, d - 6000); cam.far = d + 9000; cam.updateProjectionMatrix();
+    cam.lookAt(target); cam.updateMatrixWorld();
+    // The participants follow the scroll position; turning the scene never moves them.
+    const top = Math.min(0, target.y + head(half()));
+    sheets.forEach(({m, p: title}, i) => {
+      m.position.y = top + TOP; m.scale.y = top + TOP - BOTTOM; m.visible = depth > .02; m.material.opacity = SHEET * Math.min(1, depth * 3);
+      title.position.y = top + TOP - 24; title.visible = depth > .3;
+    });
+    for (const id in PLACE) { const a = actors[id]; a.head.position.y = top; a.line.scale.y = top - FOOT; }
+    const s = steps[cur];
+    for (const x of steps) x.obj.visible = x.y + (x.h / 2 || 22) < top - BOX.h / 2;
+    packet.visible = s.type === 'msg' && s.from !== s.to && fly > 0 && fly < 1 && s.obj.visible;
+    if (packet.visible) packet.position.lerpVectors(s.a, s.b, ease(fly));
+    renderer.render(scene, cam);
+  }
+  const ro = new ResizeObserver(() => {
+    const all = stage.clientHeight, over = $('head').offsetHeight;
+    W = stage.clientWidth; H = Math.max(120, all - over - $('bar').offsetHeight); if (!W || !all) return;
+    // Frame the area between the panels, and draw past it so the scene runs under them.
+    cam.aspect = W / H; cam.setViewOffset(W, H, 0, -over, W, all); renderer.setSize(W, all);
+    const to = pose(); cam.position.copy(to.cam); cam.up.copy(to.up); target.copy(to.at); depth = flatness(view); tween = goal = null; dirty = true;
+  });
+  for (const e of [stage, $('head'), $('bar')]) ro.observe(e);
+  const mo = new MutationObserver(paint); mo.observe(document.documentElement, {attributes: true, attributeFilter: ['data-theme']});
+  matchMedia('(prefers-color-scheme: dark)').addEventListener('change', paint);
+  paint(); requestAnimationFrame(frame);
+}
+try { scene3d(); }
+catch (err) {
+  console.error(err);
+  $('steps').style.cssText = 'position:static;width:auto;height:100%;overflow:auto;clip-path:none;margin:0;padding:120px 20px 120px 48px';
+}
+setView('deep');
+go(0);
+}
+</script>
+</body>
+</html>
